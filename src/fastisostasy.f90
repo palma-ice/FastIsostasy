@@ -605,12 +605,20 @@ contains
         real(wp), intent(IN) :: time                        ! [a] Initial time
         type(bsl_class), intent(INOUT) :: bsl
 
+        logical :: td_restored, ode_restored
+
+        td_restored = .false.
+        ode_restored = .false.
         isos%now%bsl = bsl%bsl_now
 
         ! write(*,*) "BSL ref: ", isos%ref%bsl
         if (isos%par%use_restart) then
             ! write(*,*) "Reading restart file..."
+            isos%par%time_diagnostics = -huge(1.0_wp)   ! sentinel: stays if absent from file
+            isos%ode%dt = -1.0_wp                        ! sentinel: stays if absent from file
             call isos_restart_read(isos, isos%par%restart,time)
+            td_restored = (isos%par%time_diagnostics > -huge(1.0_wp))
+            ode_restored = (isos%ode%dt > 0.0_wp)
 
             ! Reference state has been set via the restart file
             isos%par%ref_was_set = .TRUE.
@@ -647,18 +655,20 @@ contains
         ! Define initial time of isostasy model
         ! (set time_diagnostics earlier, so that it is definitely updated on the first timestep)
         isos%par%time_prognostics = time
-        isos%par%time_diagnostics = time
+        if (.not. td_restored) isos%par%time_diagnostics = time
 
         ! Initialize the ODE solver state at the current time BEFORE the diagnostic
         ! update below. The integrators advance `while (ode%t < tf)`, so with
         ! ode%t == time the update rebuilds the diagnostics/output without stepping
         ! the viscous displacement forward. This matters on a restart, where
         ! isos%now%w is already the saved state and must not be advanced again.
-        isos%ode%dt = isos%par%dt_init
         isos%ode%t = time
         isos%ode%x = isos%now%w
-        isos%ode%lambda_max = -1.0_wp   ! sentinel: step_rkc (re)computes it on the first call
-        isos%ode%t_lambda_max = time
+        if (.not. ode_restored) then
+            isos%ode%dt = isos%par%dt_init
+            isos%ode%lambda_max = -1.0_wp   ! sentinel: step_rkc (re)computes it on the first call
+            isos%ode%t_lambda_max = time
+        end if
 
         ! Rebuild diagnostics/output from the (initial or restored) state. On a
         ! restart this runs at time == time_prognostics with use_restart, so
