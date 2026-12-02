@@ -144,6 +144,19 @@ module isostasy_io
         call nc_write(filename, "dbsl_total", isos%now%dbsl_total, units="m", dim1="time", &
             ncid=ncid, start=[n], count=[1])
 
+        ! Time of the last diagnostics (we, dz_ss) refresh; needed so a restarted run
+        ! keeps the same refresh cadence as an uninterrupted one.
+        call nc_write(filename, "time_diagnostics", isos%par%time_diagnostics, units="years", &
+            dim1="time", ncid=ncid, start=[n], count=[1])
+
+        ! Adaptive-integrator state, so a restarted run takes the same steps as a continuous one.
+        call nc_write(filename, "ode_dt", isos%ode%dt, units="years", dim1="time", &
+            ncid=ncid, start=[n], count=[1])
+        call nc_write(filename, "ode_lambda_max", isos%ode%lambda_max, dim1="time", &
+            ncid=ncid, start=[n], count=[1])
+        call nc_write(filename, "ode_t_lambda_max", isos%ode%t_lambda_max, units="years", &
+            dim1="time", ncid=ncid, start=[n], count=[1])
+
         call nc_write(filename, "He_lith", isos%domain%He_lith * 1e-3, units="km", dim1="xc", &
             dim2="yc", dim3="time", ncid=ncid, start=[1,1,n], count=[nx,ny,1])
         call nc_write(filename, "mask_active", isos%domain%maskactive, units="1", &
@@ -238,6 +251,23 @@ module isostasy_io
 
         if (nc_exists_var(filename, "dbsl_total")) &
             call nc_read(filename, "dbsl_total", isos%now%dbsl_total, start=[1], count=[1])
+
+        if (nc_exists_var(filename, "time_diagnostics")) then
+            call nc_read(filename, "time_diagnostics", isos%par%time_diagnostics, start=[1], count=[1])
+        else
+            write(*,*) "isos_restart_read:: WARNING: 'time_diagnostics' absent; diagnostics "// &
+                "(we, dz_ss) will be refreshed on the first update, so the restart is not seamless."
+        end if
+
+        if (nc_exists_var(filename, "ode_dt") .and. nc_exists_var(filename, "ode_lambda_max") &
+            .and. nc_exists_var(filename, "ode_t_lambda_max")) then
+            call nc_read(filename, "ode_dt", isos%ode%dt, start=[1], count=[1])
+            call nc_read(filename, "ode_lambda_max", isos%ode%lambda_max, start=[1], count=[1])
+            call nc_read(filename, "ode_t_lambda_max", isos%ode%t_lambda_max, start=[1], count=[1])
+        else
+            write(*,*) "isos_restart_read:: WARNING: integrator state absent; it will be "// &
+                "re-estimated, so the restart is not bit-for-bit."
+        end if
 
         write(*,*) "isos_restart_read:: read in restart file: ", trim(filename)
 
