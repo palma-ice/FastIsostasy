@@ -5,6 +5,7 @@ module sealevel
 
     implicit none
 
+    public :: sea_surface
     public :: calc_z_ss
     public :: calc_columnanoms_ice
     public :: calc_columnanoms_seawater
@@ -13,23 +14,35 @@ module sealevel
     public :: calc_columnanoms_load
     public :: calc_columnanoms_full
     public :: calc_mass_anom
+    public :: height_above_floatation
     public :: calc_Haf
     public :: calc_masks
     public :: calc_maskcontinent
     public :: cal_maskgrounded
     public :: calc_maskocean
     public :: calc_sl_contributions
+    public :: seed_sl_contributions
 
     contains
 
-    subroutine calc_z_ss(z_ss, bsl, z_ss_ref, dz_ss)
+    ! Sea-surface height from the barystatic sea level and the total sea-surface
+    ! perturbation. This is the single definition of z_ss, used for both the
+    ! reference and the current state: z_ss is a diagnostic, never built on top
+    ! of another z_ss (which would count the reference bsl twice).
+    elemental function sea_surface(bsl, dz_ss) result(z_ss)
         implicit none
-        real(wp), intent(INOUT) :: z_ss(:, :)
-        real(wp), intent(IN)    :: bsl
-        real(wp), intent(IN)    :: z_ss_ref(:, :)
-        real(wp), intent(IN)    :: dz_ss(:, :)
+        real(wp), intent(IN) :: bsl
+        real(wp), intent(IN) :: dz_ss
+        real(wp)             :: z_ss
 
-        z_ss = bsl + z_ss_ref + dz_ss
+        z_ss = bsl + dz_ss
+    end function sea_surface
+
+    subroutine calc_z_ss(state)
+        implicit none
+        type(isos_state_class), intent(INOUT) :: state
+
+        state%z_ss = sea_surface(state%bsl, state%dz_ss)
         return
     end subroutine calc_z_ss
 
@@ -129,19 +142,26 @@ module sealevel
         return
     end subroutine calc_mass_anom
 
+    ! Ice thickness above floatation for a given sea-surface height.
+    elemental function height_above_floatation(Hice, z_bed, z_ss, rho_ice, rho_seawater) &
+        result(Haf)
+        implicit none
+        real(wp), intent(IN) :: Hice, z_bed, z_ss, rho_ice, rho_seawater
+        real(wp)             :: Haf
+        real(wp)             :: H_float
+
+        ! Ice thickness needed to float in the local water column (>= 0)
+        H_float = max((z_ss - z_bed) * (rho_seawater / rho_ice), 0.0_wp)
+        Haf = max(Hice - H_float, 0.0_wp)
+    end function height_above_floatation
+
     subroutine calc_Haf(state, par)
         implicit none
         type(isos_state_class), intent(INOUT) :: state
         type(isos_param_class), intent(IN)    :: par
 
-        ! 1. Compute ice column thickness that corresponds to the current sea surface height
-        ! (must be larger than 0)
-        state%Haf = (state%z_ss - state%z_bed) * &
-            (par%rho_seawater / par%rho_ice)
-        where(state%Haf < 0.0_wp) state%Haf = 0.0_wp
-        ! 2. Compute the difference with the actual ice column thickness
-        state%Haf = state%Hice - state%Haf
-        where(state%Haf < 0.0_wp) state%Haf = 0.0_wp
+        state%Haf = height_above_floatation(state%Hice, state%z_bed, state%z_ss, &
+            par%rho_ice, par%rho_seawater)
     end subroutine calc_Haf
 
     subroutine calc_masks(state)
@@ -186,22 +206,94 @@ module sealevel
 
     end subroutine calc_maskocean
 
+    ! Volume contributions to the barystatic sea level following Goelzer et al. (2020),
+    ! each switched on/off by par%include_V_*, and their change since the last call.
+    ! All terms are anomalies with respect to the reference state, summed over the
+    ! active domain.
+    !
+    ! The terms are evaluated on the sea surface with bsl held at its reference
+    ! value (z_ss_fix). deltaV_bsl thus reflects changes of ice, bedrock and dz_ss
+    ! only, and not the bsl change it drives itself: the bsl rise over the domain's
+    ! ocean is already accounted for by A_ocean, and including it here would feed
+    ! the bsl change back into deltaV_bsl.
     subroutine calc_sl_contributions(isos)
         implicit none
         type(isos_class), intent(INOUT)   :: isos
         real(wp)                          :: V_old
+        real(wp), allocatable             :: z_ss_fix(:, :)
 
         V_old = isos%now%V_af + isos%now%V_den + isos%now%V_pov
-        isos%now%V_af = sum( (isos%now%Haf - isos%ref%Haf ) * &
-            isos%domain%A ) * (isos%par%rho_ice / isos%par%rho_seawater)
-        isos%now%V_den = sum((isos%now%Hice - isos%ref%Hice) * isos%par%Vden_factor * &
-            isos%domain%A)
-        isos%now%V_pov = 0.0    ! I think this is tricky because sum(displacement) = 0 over
-                                ! the whole Earth and V_pov depends on the exact pattern (displacement over land or sea?)
+
+        allocate(z_ss_fix(isos%domain%nx, isos%domain%ny))
+        z_ss_fix = sea_surface(isos%ref%bsl, isos%now%dz_ss)
+
+        call calc_V_af(isos, z_ss_fix)
+        call calc_V_den(isos)
+        call calc_V_pov(isos, z_ss_fix)
 
         isos%now%deltaV_bsl = (isos%now%V_af + isos%now%V_den + isos%now%V_pov) - V_old
 
         return
     end subroutine calc_sl_contributions
+
+    ! Set the volume contributions of the current state as the baseline V_old
+    ! without producing a change (deltaV_bsl = 0), e.g. on a cold start.
+    subroutine seed_sl_contributions(isos)
+        implicit none
+        type(isos_class), intent(INOUT)   :: isos
+
+        call calc_sl_contributions(isos)
+        isos%now%deltaV_bsl = 0.0_wp
+
+        return
+    end subroutine seed_sl_contributions
+
+    ! Ice above floatation, Goelzer et al. (2020), eq. 13 (in seawater volume).
+    subroutine calc_V_af(isos, z_ss_fix)
+        implicit none
+        type(isos_class), intent(INOUT)   :: isos
+        real(wp),         intent(IN)      :: z_ss_fix(:, :)
+
+        if (.not. isos%par%include_V_af) then
+            isos%now%V_af = 0.0_wp
+            return
+        end if
+
+        isos%now%V_af = sum( (height_above_floatation(isos%now%Hice, isos%now%z_bed, &
+            z_ss_fix, isos%par%rho_ice, isos%par%rho_seawater) - isos%ref%Haf) * &
+            isos%domain%A, mask=isos%domain%maskactive ) * &
+            (isos%par%rho_ice / isos%par%rho_seawater)
+    end subroutine calc_V_af
+
+    ! Density difference between meltwater and seawater, Goelzer et al. (2020), eq. 10.
+    subroutine calc_V_den(isos)
+        implicit none
+        type(isos_class), intent(INOUT)   :: isos
+
+        if (.not. isos%par%include_V_den) then
+            isos%now%V_den = 0.0_wp
+            return
+        end if
+
+        isos%now%V_den = sum( (isos%now%Hice - isos%ref%Hice) * isos%domain%A, &
+            mask=isos%domain%maskactive ) * isos%par%Vden_factor
+    end subroutine calc_V_den
+
+    ! Potential ocean volume, Goelzer et al. (2020), eq. 14. Only the active domain is
+    ! counted: the far-field compensation of the bedrock displacement is neglected.
+    subroutine calc_V_pov(isos, z_ss_fix)
+        implicit none
+        type(isos_class), intent(INOUT)   :: isos
+        real(wp),         intent(IN)      :: z_ss_fix(:, :)
+
+        if (.not. isos%par%include_V_pov) then
+            isos%now%V_pov = 0.0_wp
+            return
+        end if
+
+        isos%now%V_pov = sum( (max(z_ss_fix - isos%now%z_bed, 0.0_wp) - &
+            max(isos%ref%z_ss - isos%ref%z_bed, 0.0_wp)) * isos%domain%A, &
+            mask=isos%domain%maskactive )
+    end subroutine calc_V_pov
 
 end module sealevel

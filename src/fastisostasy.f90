@@ -631,12 +631,16 @@ contains
                 write(*,*) "isos_init_state:: reference state was set to initial state."
             end if
 
+            ! now%dz_ss is the total perturbation (reference + response to the mass
+            ! anomaly). The response is computed at the first diagnostic update.
+            isos%now%dz_ss = isos%ref%dz_ss
+
         end if
-        
-        ! ref%z_ss is computed from ref%bsl and ref%dz_ss
-        isos%ref%z_ss = 0.0_wp
-        call calc_z_ss(isos%ref%z_ss, isos%ref%bsl, isos%ref%z_ss, isos%ref%dz_ss)
-        call calc_z_ss(isos%now%z_ss, isos%now%bsl, isos%now%z_ss, isos%now%dz_ss)
+
+        ! z_ss is a diagnostic of each state's own bsl and dz_ss (also on restart,
+        ! where it is not read from file).
+        call calc_z_ss(isos%ref)
+        call calc_z_ss(isos%now)
 
         call calc_Haf(isos%ref, isos%par)
         call calc_Haf(isos%now, isos%par)
@@ -648,6 +652,15 @@ contains
         ! (set time_diagnostics earlier, so that it is definitely updated on the first timestep)
         isos%par%time_prognostics = time
         isos%par%time_diagnostics = time
+
+        ! Cold start: compute the diagnostics (elastic displacement, dz_ss) of the
+        ! initial state in the update below rather than at the first step, so that
+        ! they are consistent with the initial load from the start. Otherwise dz_ss
+        ! would appear at the first step and enter deltaV_bsl as a spurious change.
+        ! The later diagnostic schedule is unchanged. On restart they are restored.
+        if (.not. isos%par%use_restart) then
+            isos%par%time_diagnostics = time - max(isos%par%dt_diagnostics, 1.e-2_wp)
+        end if
 
         ! Initialize the ODE solver state at the current time BEFORE the diagnostic
         ! update below. The integrators advance `while (ode%t < tf)`, so with
@@ -663,9 +676,15 @@ contains
         ! Rebuild diagnostics/output from the (initial or restored) state. On a
         ! restart this runs at time == time_prognostics with use_restart, so
         ! isos_update leaves the prognostic bsl and the restored V_old baseline
-        ! untouched (see isos_update). On a cold start it seeds V_old from the
-        ! initial geometry (deltaV_bsl == 0, so bsl is unchanged anyway).
+        ! untouched (see isos_update).
+        ! On a cold start the initial state generally differs from the reference
+        ! state, so its volume contributions are not zero. They are the baseline
+        ! V_old, not a change: seed them before the update (so that deltaV_bsl = 0
+        ! and bsl stays at its initial value) and again after it (to include the
+        ! initial z_bed and dz_ss computed by the update).
+        if (.not. isos%par%use_restart) call seed_sl_contributions(isos)
         call isos_update(isos, H_ice, time, bsl)
+        if (.not. isos%par%use_restart) call seed_sl_contributions(isos)
 
         if ((minval(isos%domain%tau) .le. 0.0) .and. (isos%par%method .le. 2)) then
             write(error_unit,*) "isos_init_state:: Error: tau initialized with zero values present. &
@@ -797,9 +816,9 @@ contains
         ! write(*,*) "Extrema of dwdt_corr: ", minval(dwdt_corr_ext), maxval(dwdt_corr_ext)
 
         ! write(*,*) "isos_update:: Update 1"
-        call calc_Haf(isos%now, isos%par)
-
-        ! calc_sl_contributions recomputes the volume contributions AND rolls the
+        ! calc_sl_contributions works on the fixed-bsl sea surface and computes
+        ! its own height above floatation, so it does not depend on now%Haf/z_ss.
+        ! It recomputes the volume contributions AND rolls the
         ! V_old baseline forward, so it must be gated together with the advance.
         ! When suppressed (the restart redo / isos_init_state rebuild on a
         ! restart) the restored V_af/V_den/V_pov are the correct V_old and must be
@@ -822,8 +841,9 @@ contains
         end if
 
         isos%now%bsl = bsl%bsl_now
-        call calc_z_ss(isos%now%z_ss, isos%now%bsl, isos%ref%z_ss, isos%now%dz_ss)
-        
+        call calc_z_ss(isos%now)
+        call calc_Haf(isos%now, isos%par)
+
         ! write(*,*) "isos_update:: updating diagnostic bool..."
         ! Only update diagnostics if enough time has passed (to save on computations)
         if ( time - isos%par%time_diagnostics .ge. 1e-3) then
@@ -868,13 +888,16 @@ contains
                     isos%domain%j1, isos%domain%j2, isos%domain%offset, &
                     isos%domain%nx, isos%domain%ny, &
                     isos%domain%forward_dftplan_r2c, isos%domain%backward_dftplan_c2r)
+                ! Total perturbation = reference + response to the mass anomaly
+                isos%now%dz_ss = isos%ref%dz_ss + isos%now%dz_ss
             else
-                isos%now%dz_ss = 0.0_wp
+                isos%now%dz_ss = isos%ref%dz_ss
             end if
         end if
 
         ! write(*,*) "isos_update:: Update 6"
-        call calc_z_ss(isos%now%z_ss, isos%now%bsl, isos%ref%z_ss, isos%now%dz_ss)
+        call calc_z_ss(isos%now)
+        call calc_Haf(isos%now, isos%par)
         call calc_masks(isos%now)
         call calc_columnanoms_seawater(isos)
         call calc_columnanoms_load(isos)
@@ -999,6 +1022,9 @@ contains
         call nml_read(filename,group,"include_elastic",     par%include_elastic)
         call nml_read(filename,group,"correct_distortion",  par%correct_distortion)
         call nml_read(filename,group,"correct_compression", par%correct_compression)
+        call nml_read(filename,group,"include_V_af",    par%include_V_af)
+        call nml_read(filename,group,"include_V_den",   par%include_V_den)
+        call nml_read(filename,group,"include_V_pov",   par%include_V_pov)
         call nml_read(filename,group,"method",              par%method)
         call nml_read(filename,group,"dt_diagnostics",      par%dt_diagnostics)
         call nml_read(filename,group,"pad",                 par%min_pad)

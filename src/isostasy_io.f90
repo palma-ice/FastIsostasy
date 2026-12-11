@@ -124,8 +124,8 @@ module isostasy_io
         call nc_write(filename, "we_ref", isos%ref%we, units="m", dim1="xc", dim2="yc", &
             dim3="time", ncid=ncid, start=[1,1,n], count=[nx,ny,1])
 
-        ! Reference sea-surface height (recomputable from ref%bsl + ref%dz_ss, but
-        ! persisted directly so restarts trust the file rather than re-deriving).
+        ! Reference sea-surface height. Written for inspection only: on restart it
+        ! is recomputed from ref%bsl + ref%dz_ss, like now%z_ss.
         call nc_write(filename, "z_ss_ref", isos%ref%z_ss, units="m", &
             dim1="xc", dim2="yc", dim3="time", ncid=ncid, start=[1,1,n], count=[nx,ny,1])
 
@@ -191,10 +191,8 @@ module isostasy_io
             count=[isos%domain%nx, isos%domain%ny, 1])
         ! write(*,*) "Extrema z_bed: ", minval(isos%now%z_bed), maxval(isos%now%z_bed)
 
-        call nc_read(filename, "z_ss", isos%now%z_ss, start=[1,1,1], &
-            count=[isos%domain%nx, isos%domain%ny, 1])
-        ! write(*,*) "Extrema z_ss: ", minval(isos%now%z_ss), maxval(isos%now%z_ss)
-
+        ! z_ss is not read: it is a diagnostic of bsl and dz_ss, recomputed in
+        ! isos_init_state.
         call nc_read(filename, "dz_ss", isos%now%dz_ss, start=[1,1,1], &
             count=[isos%domain%nx, isos%domain%ny, 1])
         ! write(*,*) "Extrema dz_ss: ", minval(isos%now%dz_ss), maxval(isos%now%dz_ss)
@@ -208,9 +206,9 @@ module isostasy_io
         ! write(*,*) "Extrema we: ", minval(isos%now%we), maxval(isos%now%we)
 
         ! --- Sea-level / volume state (soft: older restart files lack these) ---
-        ! Missing values are left at their zero-initialized defaults; ref%z_ss is
-        ! then re-derived from ref%bsl + ref%dz_ss in isos_init_state, reproducing
-        ! the legacy behaviour (with a warning) rather than failing hard.
+        ! Missing values are left at their zero-initialized defaults (with a
+        ! warning) rather than failing hard. ref%z_ss and now%z_ss are derived from
+        ! bsl + dz_ss in isos_init_state.
         if (nc_exists_var(filename, "ref_bsl")) then
             call nc_read(filename, "ref_bsl", isos%ref%bsl, start=[1], count=[1])
         else
@@ -220,11 +218,6 @@ module isostasy_io
 
         if (nc_exists_var(filename, "now_bsl")) &
             call nc_read(filename, "now_bsl", isos%now%bsl, start=[1], count=[1])
-
-        if (nc_exists_var(filename, "z_ss_ref")) then
-            call nc_read(filename, "z_ss_ref", isos%ref%z_ss, start=[1,1,1], &
-                count=[isos%domain%nx, isos%domain%ny, 1])
-        end if
 
         if (nc_exists_var(filename, "V_af")) then
             call nc_read(filename, "V_af",  isos%now%V_af,  start=[1], count=[1])

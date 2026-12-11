@@ -137,6 +137,14 @@ test_isostasy_looped : isostasy-static $(objdir)/isostasy_benchmarks.o
 		@echo "    test_isostasy_looped.x is ready."
 		@echo " "
 
+test_sealevel_bsl : isostasy-static
+		$(FC) $(DFLAGS) $(FFLAGS) $(INC_FESMUTILS) $(INC_NC) -o $(bindir)/test_sealevel_bsl.x tests/test_sealevel_bsl.f90 \
+			-L${CURDIR}/libisostasy/include -lisostasy $(LFLAGS)
+		@echo " "
+		@echo "    test_sealevel_bsl.x is ready. Run it from this directory:"
+		@echo "    ./libisostasy/bin/test_sealevel_bsl.x"
+		@echo " "
+
 clean:
 	rm -f $(bindir)/*.x
 	rm -f  *.x gmon.out $(objdir)/*.o $(objdir)/*.mod $(objdir)/*.a $(objdir)/*.so

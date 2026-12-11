@@ -5,6 +5,9 @@
     include_elastic = .false.       ! Include elastic deformation?
     correct_compression = .false.   ! Account for compression effects on relaxation time?
     correct_distortion = .false.    ! Account for distortion of projection?
+    include_V_af  = .true.          ! BSL contribution of ice above floatation (Goelzer et al. 2020, eq. 13)?
+    include_V_den = .true.          ! BSL contribution of meltwater/seawater density difference (eq. 10)?
+    include_V_pov = .true.          ! BSL contribution of potential ocean volume (eq. 14)?
     method          = 3             ! 0: constant displacement; 1: LLRA; 2: LV-ELRA, 3: LV-ELVA
     dt_diagnostics  = 10.           ! [yr] Min. timestep to recalculate diagnostics
     pad         = 0.                ! [km] Padding around domain (preferably chosen as a power

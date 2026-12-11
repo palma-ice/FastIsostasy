@@ -47,6 +47,9 @@ module isostasy_defs
         logical     :: include_elastic      ! Include elastic deformation?
         logical     :: correct_compression  ! Account for compression effects on relaxation time?
         logical     :: correct_distortion   ! Account for distortion of projection?
+        logical     :: include_V_af         ! BSL contribution of ice above floatation (Goelzer et al. 2020, eq. 13)?
+        logical     :: include_V_den        ! BSL contribution of meltwater/seawater density difference (eq. 10)?
+        logical     :: include_V_pov        ! BSL contribution of potential ocean volume (eq. 14)?
         integer     :: method               ! Computation method for viscous displacement
         real(wp)    :: dt_diagnostics       ! [yr] Timestep to recalculate diagnostics
         real(wp)    :: min_pad              ! [km] Padding around domain
