@@ -605,7 +605,8 @@ contains
         real(wp), intent(IN) :: time                        ! [a] Initial time
         type(bsl_class), intent(INOUT) :: bsl
 
-        logical :: td_restored, ode_restored
+        logical  :: td_restored, ode_restored
+        real(wp) :: dt_restored
 
         td_restored = .false.
         ode_restored = .false.
@@ -657,16 +658,23 @@ contains
         call calc_masks(isos%now)
 
         ! Define initial time of isostasy model
-        ! (set time_diagnostics earlier, so that it is definitely updated on the first timestep)
         isos%par%time_prognostics = time
-        if (.not. td_restored) isos%par%time_diagnostics = time
 
-        ! Cold start: compute the diagnostics (elastic displacement, dz_ss) of the
-        ! initial state in the update below rather than at the first step, so that
-        ! they are consistent with the initial load from the start. Otherwise dz_ss
-        ! would appear at the first step and enter deltaV_bsl as a spurious change.
-        ! The later diagnostic schedule is unchanged. On restart they are restored.
-        if (.not. isos%par%use_restart) then
+        ! Schedule of the diagnostics (elastic displacement, dz_ss): isos_update
+        ! refreshes them once time exceeds time_diagnostics (by 1e-3) and then
+        ! advances time_diagnostics by dt_diagnostics.
+        if (isos%par%use_restart) then
+            ! Restart: keep the restored schedule, so the refreshes happen at the
+            ! same times as in an uninterrupted run. Older restart files lack it:
+            ! anchor it at the restart time, which keeps the restored we/dz_ss in
+            ! the rebuild below and refreshes them at the first step.
+            if (.not. td_restored) isos%par%time_diagnostics = time
+        else
+            ! Cold start: compute the diagnostics of the initial state in the
+            ! update below rather than at the first step, so that they are
+            ! consistent with the initial load from the start. Otherwise dz_ss
+            ! would appear at the first step and enter deltaV_bsl as a spurious
+            ! change. The later diagnostic schedule is unchanged.
             isos%par%time_diagnostics = time - max(isos%par%dt_diagnostics, 1.e-2_wp)
         end if
 
@@ -677,7 +685,28 @@ contains
         ! isos%now%w is already the saved state and must not be advanced again.
         isos%ode%t = time
         isos%ode%x = isos%now%w
-        if (.not. ode_restored) then
+        if (ode_restored) then
+            select case(trim(isos%par%dt_method))
+            case("euler", "rk4")
+                ! Fixed-step methods: the step size comes from the namelist, so a
+                ! smaller dt_init given for the restarted run must take effect.
+                ! The restored value is kept when smaller: euler permanently
+                ! shortens ode%dt to land on coupling times, and a continuous run
+                ! would keep that shorter step too.
+                dt_restored = isos%ode%dt
+                isos%ode%dt = min(dt_restored, isos%par%dt_init)
+                write(*,"(a,3(g0.6,a))") " isos_init_state:: restart, "// &
+                    trim(isos%par%dt_method)//": ode%dt = min(restored, dt_init) = min(", &
+                    dt_restored, ", ", isos%par%dt_init, ") = ", isos%ode%dt, " yr"
+            case DEFAULT
+                ! Adaptive methods: dt_init only seeds a cold start. Keep the
+                ! restored step so the restart takes the same steps as a
+                ! continuous run (dt_max still caps it in the integrator).
+                write(*,"(a,2(g0.6,a))") " isos_init_state:: restart, "// &
+                    trim(isos%par%dt_method)//": using restored ode%dt = ", isos%ode%dt, &
+                    " yr (dt_init = ", isos%par%dt_init, " yr not used)"
+            end select
+        else
             isos%ode%dt = isos%par%dt_init
             isos%ode%lambda_max = -1.0_wp   ! sentinel: step_rkc (re)computes it on the first call
             isos%ode%t_lambda_max = time
@@ -795,22 +824,21 @@ contains
         real(wp) :: dt, dt_now
         integer  :: n, nstep
         logical  :: update_diagnostics
-        logical  :: advance_bsl
+        logical  :: is_replay
 
         real(wp), allocatable :: dwdt_corr_ext(:,:)
 
-        ! Advance the prognostic barystatic sea level on a normal step, but
-        ! suppress it for the restart-time redo. On a restart the driver re-runs
-        ! the step at time_init (tstep_update leaves time == time_init when
-        ! ts%n == 0) and isos_init_state rebuilds diagnostics at that same time;
-        ! Yelmo is idempotent there (internal dt == 0), so isostasy must be too,
-        ! else bsl double-counts one coupling step. On a COLD start the ts%n == 0
-        ! iteration is a genuine first step (Yelmo integrates), so it must NOT be
-        ! suppressed -- hence the use_restart qualifier.
-        advance_bsl = .TRUE.
-        if (isos%par%use_restart .and. time <= isos%par%time_prognostics) then
-            advance_bsl = .FALSE.
-        end if
+        ! Detect the restart-time replay. On a restart the driver re-runs the
+        ! step at time_init (tstep_update leaves time == time_init when
+        ! ts%n == 0) and isos_init_state rebuilds diagnostics at that same time.
+        ! Both replay a step the uninterrupted run has already completed. Yelmo
+        ! is idempotent there (internal dt == 0), so isostasy must be too: a
+        ! replay neither advances the prognostic bsl (else bsl double-counts one
+        ! coupling step) nor refreshes the diagnostics (else the restored
+        ! diagnostics schedule is shifted). On a COLD start the ts%n == 0
+        ! iteration is a genuine first step (Yelmo integrates), so it is NOT a
+        ! replay -- hence the use_restart qualifier.
+        is_replay = (isos%par%use_restart .and. time <= isos%par%time_prognostics)
 
         ! write(*,*) "isos_update:: updating ice thickness..."
         isos%now%Hice = 0.0
@@ -835,7 +863,7 @@ contains
         ! preserved: isostasy is coupled before the ice sheet, so the restart-time
         ! ice is already one coupling step ahead of what the last real update saw.
         ! Recomputing here would zero out the first real step's deltaV_bsl.
-        if (advance_bsl) then
+        if (.not. is_replay) then
             call calc_sl_contributions(isos)
 
             if (trim(bsl%method) .eq. "fastiso") then
@@ -855,8 +883,12 @@ contains
         call calc_Haf(isos%now, isos%par)
 
         ! write(*,*) "isos_update:: updating diagnostic bool..."
-        ! Only update diagnostics if enough time has passed (to save on computations)
-        if ( time - isos%par%time_diagnostics .ge. 1e-3) then
+        ! Only update diagnostics if enough time has passed (to save on computations).
+        ! Never on a replay: the uninterrupted run did not refresh again at the
+        ! restart time. This matters when dt_diagnostics < coupling dt, where the
+        ! schedule lags and the restored time_diagnostics can lie before the
+        ! restart time; the restored we/dz_ss are then kept until the first step.
+        if ((.not. is_replay) .and. (time - isos%par%time_diagnostics .ge. 1e-3)) then
             update_diagnostics = .TRUE.
             isos%par%time_diagnostics = isos%par%time_diagnostics + isos%par%dt_diagnostics
         else
