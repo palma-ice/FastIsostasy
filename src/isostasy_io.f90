@@ -144,17 +144,19 @@ module isostasy_io
         call nc_write(filename, "dbsl_total", isos%now%dbsl_total, units="m", dim1="time", &
             ncid=ncid, start=[n], count=[1])
 
-        ! Time of the last diagnostics (we, dz_ss) refresh; needed so a restarted run
-        ! keeps the same refresh cadence as an uninterrupted one.
-        call nc_write(filename, "time_diagnostics", isos%par%time_diagnostics, units="years", &
+        ! Anchor of the diagnostics (we, dz_ss) schedule: the next refresh happens at
+        ! the first update after this time. Needed so a restarted run keeps the same
+        ! refresh times as an uninterrupted one.
+        call nc_write(filename, "time_diagnostics", isos%par%time_diagnostics, units="yr", &
             dim1="time", ncid=ncid, start=[n], count=[1])
 
-        ! Adaptive-integrator state, so a restarted run takes the same steps as a continuous one.
-        call nc_write(filename, "ode_dt", isos%ode%dt, units="years", dim1="time", &
+        ! Integrator state (step size, cached RKC spectral radius), so a restarted run
+        ! takes the same steps as a continuous one.
+        call nc_write(filename, "ode_dt", isos%ode%dt, units="yr", dim1="time", &
             ncid=ncid, start=[n], count=[1])
-        call nc_write(filename, "ode_lambda_max", isos%ode%lambda_max, dim1="time", &
-            ncid=ncid, start=[n], count=[1])
-        call nc_write(filename, "ode_t_lambda_max", isos%ode%t_lambda_max, units="years", &
+        call nc_write(filename, "ode_lambda_max", isos%ode%lambda_max, units="1/yr", &
+            dim1="time", ncid=ncid, start=[n], count=[1])
+        call nc_write(filename, "ode_t_lambda_max", isos%ode%t_lambda_max, units="yr", &
             dim1="time", ncid=ncid, start=[n], count=[1])
 
         call nc_write(filename, "He_lith", isos%domain%He_lith * 1e-3, units="km", dim1="xc", &
